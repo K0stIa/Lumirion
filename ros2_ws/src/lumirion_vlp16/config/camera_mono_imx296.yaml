@@ -1,0 +1,24 @@
+# PLACEHOLDER intrinsics for InnoMaker CAM-IMX296Mono-GS (1456x1088, 3.45 um pixels)
+# with the bundled 2.8 mm M12 lens: fx = fy = 2.8 mm / 3.45 um ~ 812 px.
+# The lens has ~17 % barrel distortion, so calibrate (tools/calibrate_camera.py)
+# and overwrite this file before trusting colours near the image edges.
+image_width: 1456
+image_height: 1088
+camera_name: camera_mono
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [812.0, 0.0, 727.5, 0.0, 812.0, 543.5, 0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [812.0, 0.0, 727.5, 0.0, 0.0, 812.0, 543.5, 0.0, 0.0, 0.0, 1.0, 0.0]

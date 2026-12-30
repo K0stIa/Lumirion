@@ -1,0 +1,27 @@
+# PLACEHOLDER intrinsics for a 256x192 / 12 um thermal core with a 4 mm lens,
+# as seen through a PAL USB grabber (720x576 captured frame).
+# Core focal length: 4 mm / 12 um = 333 px; scaled to 720x576: fx = 333*720/256,
+# fy = 333*576/192 (PAL pixels are not square). The analog chain adds overscan,
+# so calibrate with a heated target (tools/calibrate_camera.py --thermal) and
+# overwrite this file. Calibrate at the captured resolution; the colorizer
+# rescales when `resize` is set in rig_vlp16.yaml.
+image_width: 720
+image_height: 576
+camera_name: camera_thermal
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [937.5, 0.0, 359.5, 0.0, 1000.0, 287.5, 0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [937.5, 0.0, 359.5, 0.0, 0.0, 1000.0, 287.5, 0.0, 0.0, 0.0, 1.0, 0.0]
