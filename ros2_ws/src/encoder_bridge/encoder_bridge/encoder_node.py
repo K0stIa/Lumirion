@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """
-ROS2 node that reads rotating platform encoder data from Teensy via UART
-and publishes to /rotating_platform/encoder topic.
+ROS2 node that reads rotating platform encoder data from the Teensy over serial.
 
-Teensy sends CSV format: <timestamp_ms>,<angle_deg>,<velocity_rpm>
-Example: 1142165,-64687.33,0.02
+Frames (see teensy_protocol.py):
+  legacy firmware/teensy-foc   $<t_ms>,<angle_deg>,<rpm>*HH
+  firmware/vlp16-head          $E,<t_us>,<angle_deg>,<rpm>*HH
+                               $T,<seq>,<t_start_us>,<exposure_us>,<angle_start>,<angle_mid>,<flags>*HH
+
+Every encoder sample is published on /rotating_platform/joint_state. Camera
+trigger records are published on /rotating_platform/camera_trigger as JointState:
+header.stamp = host time of mid-exposure, position = [head angle at mid-exposure,
+rad], velocity = [head rate, rad/s], effort = [exposure, s],
+header.frame_id = "seq=<n>;flags=<f>".
 """
 
 import rclpy
@@ -20,6 +27,11 @@ import os
 import errno
 import traceback
 import threading
+from collections import deque
+
+from encoder_bridge.clock_sync import ClockSync
+from encoder_bridge.teensy_protocol import (
+    TriggerSample, parse_line, trigger_rate_rad_s, valid_command)
 
 
 class EncoderNode(Node):
@@ -53,11 +65,14 @@ class EncoderNode(Node):
         # (header.stamp = ros_time_ns) that the bare Float64 /angle topic lacks. Record
         # this and the offline deskewer can interpolate platform angle at each lidar
         # point's exact time instead of relying on the bag's jittery record-time.
-        self.state_pub = self.create_publisher(JointState, '/rotating_platform/joint_state', 10)
+        self.state_pub = self.create_publisher(JointState, '/rotating_platform/joint_state', 100)
+        self.declare_parameter('trigger_topic', '/rotating_platform/camera_trigger')
+        self.trigger_pub = self.create_publisher(
+            JointState, self.get_parameter('trigger_topic').value, 100)
 
-        # Teensy time synchronization (ms -> ROS time)
-        self.teensy_time_offset_ns = None
-        self.last_teensy_ts_ms = None
+        # Teensy time synchronization (device s -> host s), drift-aware lower envelope
+        self.clock_sync = ClockSync()
+        self.last_teensy_ts_s = None
         self.last_angle_deg = None
         self.last_angle_raw_deg = None
 
@@ -91,6 +106,8 @@ class EncoderNode(Node):
         # Thread-safe state: serial thread updates these, ROS callbacks read them
         self._lock = threading.Lock()
         self._latest_msg = None  # (angle_deg, angle_raw, velocity_rpm, ros_time_ns)
+        self._samples = deque(maxlen=4000)   # every (angle_raw, velocity_rpm, ros_time_ns)
+        self._triggers = deque(maxlen=1000)  # (TriggerSample, ros_time_ns of mid-exposure)
         self._serial_thread_alive = time.monotonic()  # Heartbeat from serial thread (updated every loop)
         self._last_data_time = time.monotonic()       # Only updated on valid parsed message
         self._serial_thread = None
@@ -174,8 +191,8 @@ class EncoderNode(Node):
             self.reconnect_attempts = 0
             self.consecutive_read_errors = 0
             # Reset time sync on reconnect
-            self.teensy_time_offset_ns = None
-            self.last_teensy_ts_ms = None
+            self.clock_sync.reset()
+            self.last_teensy_ts_s = None
             with self._lock:
                 self._serial_thread_alive = time.monotonic()
                 self._last_data_time = time.monotonic()
@@ -280,23 +297,37 @@ class EncoderNode(Node):
                     if not line:
                         continue
 
-                    parts, error_reason = self.parse_framed_line(line)
-                    if parts is None:
-                        self.checksum_errors += 1
+                    if not line.startswith('$'):
+                        continue  # '#' status lines from the firmware
+                    frame, error_reason = parse_line(line)
+                    if frame is None:
+                        if error_reason and error_reason.startswith('checksum'):
+                            self.checksum_errors += 1
+                        else:
+                            self.parse_errors += 1
                         continue
 
                     try:
-                        teensy_timestamp_ms = int(parts[0])
-                        angle_raw = float(parts[1])
-                        velocity_rpm = float(parts[2])
+                        now_s = self.get_clock().now().nanoseconds * 1e-9
+                        if isinstance(frame, TriggerSample):
+                            if not self.clock_sync.ready:
+                                continue
+                            t_mid = self.clock_sync.to_host(frame.t_mid_device_s)
+                            with self._lock:
+                                self._triggers.append((frame, int(t_mid * 1e9)))
+                            continue
 
+                        teensy_ts_s = frame.t_device_s
+                        angle_raw = frame.angle_deg
+                        velocity_rpm = frame.rpm
                         angle_deg = self.normalize_angle(angle_raw)
 
                         # Reject implausible jumps
-                        if self.last_teensy_ts_ms is not None and self.last_angle_raw_deg is not None:
-                            dt = (teensy_timestamp_ms - self.last_teensy_ts_ms) / 1000.0
+                        if (self.last_teensy_ts_s is not None
+                                and self.last_angle_raw_deg is not None):
+                            dt = teensy_ts_s - self.last_teensy_ts_s
                             if dt <= 0.0 or dt > 0.2:
-                                self.teensy_time_offset_ns = None
+                                self.clock_sync.reset()  # device restarted or long gap
                             else:
                                 max_deg_per_sec = self.max_rpm * 6.0
                                 max_delta = max_deg_per_sec * dt * 1.5
@@ -304,20 +335,17 @@ class EncoderNode(Node):
                                 if delta > max_delta:
                                     continue
 
-                        # Compute ROS timestamp
-                        now_ns = self.get_clock().now().nanoseconds
-                        teensy_time_ns = int(teensy_timestamp_ms * 1e6)
-                        if self.teensy_time_offset_ns is None:
-                            self.teensy_time_offset_ns = now_ns - teensy_time_ns
-                        ros_time_ns = teensy_time_ns + self.teensy_time_offset_ns
+                        self.clock_sync.add(teensy_ts_s, now_s)
+                        ros_time_ns = int(self.clock_sync.to_host(teensy_ts_s) * 1e9)
 
                         # Store for publishing by the ROS executor thread
                         with self._lock:
                             self._latest_msg = (angle_deg, angle_raw, velocity_rpm, ros_time_ns)
+                            self._samples.append((angle_raw, velocity_rpm, ros_time_ns))
                             self._serial_thread_alive = time.monotonic()
                             self._last_data_time = time.monotonic()
 
-                        self.last_teensy_ts_ms = teensy_timestamp_ms
+                        self.last_teensy_ts_s = teensy_ts_s
                         self.last_angle_deg = angle_deg
                         self.last_angle_raw_deg = angle_raw
                         self.valid_messages += 1
@@ -360,6 +388,21 @@ class EncoderNode(Node):
         with self._lock:
             msg = self._latest_msg
             self._latest_msg = None
+            samples = list(self._samples)
+            self._samples.clear()
+            triggers = list(self._triggers)
+            self._triggers.clear()
+
+        for trig, t_mid_ns in triggers:
+            tmsg = JointState()
+            tmsg.header.stamp.sec = int(t_mid_ns // 1_000_000_000)
+            tmsg.header.stamp.nanosec = int(t_mid_ns % 1_000_000_000)
+            tmsg.header.frame_id = f'seq={trig.seq};flags={trig.flags}'
+            tmsg.name = ['platform']
+            tmsg.position = [math.radians(trig.angle_mid_deg)]
+            tmsg.velocity = [trigger_rate_rad_s(trig)]
+            tmsg.effort = [float(trig.exposure_s)]
+            self.trigger_pub.publish(tmsg)
 
         if msg is None:
             # No new data — ensure a reconnect is scheduled if we're disconnected
@@ -370,7 +413,7 @@ class EncoderNode(Node):
 
         angle_deg, angle_raw, velocity_rpm, ros_time_ns = msg
 
-        # Publish angle
+        # Publish angle (latest only)
         angle_msg = Float64()
         angle_msg.data = angle_deg
         self.angle_pub.publish(angle_msg)
@@ -387,13 +430,15 @@ class EncoderNode(Node):
         # at each point's exact time WITHOUT using the bag's record-time (log_time),
         # which carries tens of ms of scheduling jitter. position = CONTINUOUS (unwrapped)
         # platform angle in radians, so no 0/2pi unwrap is needed downstream.
-        state_msg = JointState()
-        state_msg.header.stamp.sec = int(ros_time_ns // 1_000_000_000)
-        state_msg.header.stamp.nanosec = int(ros_time_ns % 1_000_000_000)
-        state_msg.name = ['platform']
-        state_msg.position = [math.radians(angle_raw)]
-        state_msg.velocity = [float(velocity_rpm) * 2.0 * math.pi / 60.0]
-        self.state_pub.publish(state_msg)
+        # Every sample is published, not just the latest, so deskew sees the full rate.
+        for s_angle_raw, s_rpm, s_time_ns in samples:
+            state_msg = JointState()
+            state_msg.header.stamp.sec = int(s_time_ns // 1_000_000_000)
+            state_msg.header.stamp.nanosec = int(s_time_ns % 1_000_000_000)
+            state_msg.name = ['platform']
+            state_msg.position = [math.radians(s_angle_raw)]
+            state_msg.velocity = [float(s_rpm) * 2.0 * math.pi / 60.0]
+            self.state_pub.publish(state_msg)
 
     def _watchdog_thread_fn(self):
         """
@@ -466,10 +511,9 @@ class EncoderNode(Node):
             self._start_serial_thread()
 
     def _motor_cmd_callback(self, msg: String):
-        """Write a single-char motor command to the Teensy via the open serial port."""
+        """Write a motor/trigger command (e.g. 'r', 'v2.5', 't30') to the Teensy."""
         cmd = msg.data.strip()
-        valid = {'x', 'r', 'm', 's', '+', '-'}
-        if cmd not in valid:
+        if not valid_command(cmd):
             self.get_logger().warn(f'Unknown motor command: {cmd!r}')
             return
         if not self.serial_connected or self.serial_port is None:
@@ -492,42 +536,6 @@ class EncoderNode(Node):
     def angle_diff_deg(self, a_deg, b_deg):
         """Smallest signed difference a - b (degrees)"""
         return (a_deg - b_deg + 180.0) % 360.0 - 180.0
-
-    def parse_framed_line(self, line):
-        """
-        Parse checksum-framed line: $ts,angle,rpm*CS
-        CS is XOR of payload bytes between $ and *
-        Returns (parts, error_reason) tuple
-        """
-        if not line.startswith('$') or '*' not in line:
-            return None, 'invalid_format'
-
-        try:
-            payload, checksum_str = line[1:].split('*', 1)
-        except ValueError:
-            return None, 'no_checksum_delim'
-
-        checksum_str = checksum_str.strip()
-        if len(checksum_str) < 2:
-            return None, 'checksum_too_short'
-
-        checksum_calc = 0
-        for b in payload.encode('ascii', errors='ignore'):
-            checksum_calc ^= b
-
-        try:
-            checksum_rx = int(checksum_str[:2], 16)
-        except ValueError:
-            return None, 'checksum_invalid_hex'
-
-        if checksum_calc != checksum_rx:
-            return None, f'checksum_mismatch(calc={checksum_calc:02x},rx={checksum_rx:02x})'
-
-        parts = payload.split(',')
-        if len(parts) != 3:
-            return None, f'wrong_field_count({len(parts)})'
-
-        return parts, None
 
     def log_statistics(self):
         """Log diagnostic statistics every 10 seconds"""
