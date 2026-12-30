@@ -1,0 +1,7 @@
+# Stable name for the USB analog (CVBS) capture stick that digitises the thermal core.
+# Creates /dev/thermal_cvbs (what vlp16_scanner.launch.py opens by default).
+# MacroSilicon MS2109 / MS2130 UVC grabbers (the common "USB video capture" sticks).
+# For another grabber: udevadm info -a /dev/videoN | grep -E 'idVendor|idProduct'
+# and copy a line. ATTR{index}=="0" picks the capture node, not the metadata node.
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="534d", ATTRS{idProduct}=="2109", ATTR{index}=="0", SYMLINK+="thermal_cvbs"
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="345f", ATTRS{idProduct}=="2130", ATTR{index}=="0", SYMLINK+="thermal_cvbs"
