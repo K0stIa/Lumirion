@@ -135,32 +135,45 @@ def thermal_palette(setup: CameraSetup):
     return pal
 
 
-def preprocess_thermal(setup: CameraSetup, images: list):
-    """Video frames -> (stamp, heat image) at the working resolution, plus the
-    matching camera model. Drops frozen (NUC) frames."""
-    deint = str(setup.extra.get('deinterlace', 'none'))
-    masks = setup.extra.get('masks') or []
-    resize = setup.extra.get('resize')
-    drop_frozen = bool(setup.extra.get('drop_frozen', True))
-    palette = thermal_palette(setup)
-    out = []
-    prev = None
-    model = setup.model
-    for stamp, img in images:
-        if drop_frozen and is_frozen(prev, img):
-            prev = img
-            continue
-        prev = img
+class ThermalPreprocessor:
+    """Streaming video frame -> heat image (deinterlace, palette inversion, OSD
+    masks, resize). ``__call__`` returns None for frozen (NUC) frames, so it can
+    run while a bag is read without keeping full-size video in memory."""
+
+    def __init__(self, setup: CameraSetup):
+        self.deint = str(setup.extra.get('deinterlace', 'none'))
+        self.masks = setup.extra.get('masks') or []
+        self.resize = setup.extra.get('resize')
+        self.drop_frozen = bool(setup.extra.get('drop_frozen', True))
+        self.palette = thermal_palette(setup)
+        self.model = (setup.model.scaled(int(self.resize[0]), int(self.resize[1]))
+                      if self.resize else setup.model)
+        self._prev = None
+
+    def __call__(self, img: np.ndarray) -> np.ndarray | None:
+        frozen = self.drop_frozen and is_frozen(self._prev, img)
+        self._prev = img
+        if frozen:
+            return None
         im = img
-        if deint.startswith('field'):
-            im = deinterlace_field(im, int(deint[-1]))
-        heat = apply_masks(image_to_heat(im, palette), masks)
-        if resize:
-            heat = resize_nearest_nan(heat, int(resize[0]), int(resize[1]))
-        out.append((stamp, heat))
-    if resize and out:
-        model = setup.model.scaled(int(resize[0]), int(resize[1]))
-    return out, model
+        if self.deint.startswith('field'):
+            im = deinterlace_field(im, int(self.deint[-1]))
+        heat = apply_masks(image_to_heat(im, self.palette), self.masks)
+        if self.resize:
+            heat = resize_nearest_nan(heat, int(self.resize[0]), int(self.resize[1]))
+        return heat
+
+
+def preprocess_thermal(setup: CameraSetup, images: list):
+    """(stamp, video frame) list -> ((stamp, heat image) list, camera model at the
+    working resolution). Drops frozen (NUC) frames."""
+    pre = ThermalPreprocessor(setup)
+    out = []
+    for stamp, img in images:
+        heat = pre(img)
+        if heat is not None:
+            out.append((stamp, heat))
+    return out, pre.model
 
 
 def resize_nearest_nan(img: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -259,8 +272,9 @@ def colorize_scan(points: dict, head: HeadModel, mono: tuple | None = None,
             probe = colorize(xyz, frames, head, setup.zbuffer, keep_samples=True, index=index)
             a, b = agc_compensate(probe.samples, n)
 
-            def transform(fi, vals, a=a, b=b):
+            def agc_transform(fi, vals, a=a, b=b):
                 return vals * a[fi] + b[fi]
+            transform = agc_transform
         res = colorize(xyz, frames, head, setup.zbuffer, value_transform=transform,
                        index=index)
         heat = res.values[:, 0].astype(np.float32)
