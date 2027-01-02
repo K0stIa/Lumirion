@@ -182,6 +182,67 @@ class Slew {
   double value_ = 0.0;
 };
 
+// ── Stall detection ──────────────────────────────────────────────────────────
+// Says whether the head keeps up with a commanded rotation. Commanded and
+// measured travel are compared over stretches of `chunk_deg` of commanded
+// travel, so the verdict does not depend on the speed. Direction is ignored:
+// an encoder that counts backwards is not a stall.
+class TravelCheck {
+ public:
+  explicit TravelCheck(double chunk_deg = 2.0, double min_fraction = 0.3)
+      : chunk_(chunk_deg), min_fraction_(min_fraction) {}
+
+  void reset(double measured_deg) {
+    commanded_ = 0.0;
+    anchor_ = measured_deg;
+    lagging_ = false;
+  }
+
+  // `commanded_step_deg` is the travel asked for since the previous call.
+  bool lagging(double commanded_step_deg, double measured_deg) {
+    commanded_ += fabs(commanded_step_deg);
+    if (commanded_ < chunk_) return lagging_;
+    lagging_ = fabs(measured_deg - anchor_) < min_fraction_ * commanded_;
+    if (!lagging_) {
+      commanded_ = 0.0;
+      anchor_ = measured_deg;
+    }
+    return lagging_;
+  }
+
+ private:
+  double chunk_;
+  double min_fraction_;
+  double commanded_ = 0.0;
+  double anchor_ = 0.0;
+  bool lagging_ = false;
+};
+
+// Trips once a fault has held for `timeout_us` without a break.
+class FaultTimer {
+ public:
+  explicit FaultTimer(uint64_t timeout_us) : timeout_us_(timeout_us) {}
+
+  void reset() { active_ = false; }
+
+  bool update(bool fault, uint64_t t_us) {
+    if (!fault) {
+      active_ = false;
+      return false;
+    }
+    if (!active_) {
+      active_ = true;
+      since_us_ = t_us;
+    }
+    return t_us - since_us_ >= timeout_us_;
+  }
+
+ private:
+  uint64_t timeout_us_;
+  uint64_t since_us_ = 0;
+  bool active_ = false;
+};
+
 // ── Command parser ───────────────────────────────────────────────────────────
 // Line based ("v2.5\n", "t30,15\n"); a bare legacy character ("x", "m", "+")
 // is accepted with or without a newline so the old encoder_bridge keeps

@@ -167,6 +167,48 @@ void test_frames() {
   TEST_ASSERT_EQUAL_STRING_LEN("$T,7,5000000,2000,30.0000,30.0120,0*", out, 36);
 }
 
+void test_travel_check_flags_a_head_that_does_not_move() {
+  TravelCheck c;
+  c.reset(10.0);
+  // 0.5 rpm = 3 deg/s commanded, encoder stuck at 10 deg.
+  bool lagging = false;
+  for (int i = 0; i < 1000; i++) lagging = c.lagging(0.003, 10.0);
+  TEST_ASSERT_TRUE(lagging);
+}
+
+void test_travel_check_accepts_a_head_that_follows() {
+  TravelCheck c;
+  c.reset(0.0);
+  double angle = 0.0;
+  for (int i = 0; i < 20000; i++) {
+    angle -= 0.003;  // encoder counting backwards still follows
+    TEST_ASSERT_FALSE(c.lagging(0.003, angle));
+  }
+}
+
+void test_travel_check_recovers_after_a_brief_hold() {
+  TravelCheck c;
+  c.reset(0.0);
+  double angle = 0.0;
+  for (int i = 0; i < 2000; i++) c.lagging(0.003, angle);
+  TEST_ASSERT_TRUE(c.lagging(0.003, angle));
+  bool lagging = true;
+  for (int i = 0; i < 2000; i++) {
+    angle += 0.003;
+    lagging = c.lagging(0.003, angle);
+  }
+  TEST_ASSERT_FALSE(lagging);
+}
+
+void test_fault_timer_needs_an_unbroken_fault() {
+  FaultTimer f(3000000);
+  TEST_ASSERT_FALSE(f.update(true, 0));
+  TEST_ASSERT_FALSE(f.update(true, 2999999));
+  TEST_ASSERT_FALSE(f.update(false, 3000000));
+  TEST_ASSERT_FALSE(f.update(true, 3500000));
+  TEST_ASSERT_TRUE(f.update(true, 6500000));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_fires_every_spacing);
@@ -181,5 +223,9 @@ int main(int, char**) {
   RUN_TEST(test_parse_commands);
   RUN_TEST(test_line_reader);
   RUN_TEST(test_frames);
+  RUN_TEST(test_travel_check_flags_a_head_that_does_not_move);
+  RUN_TEST(test_travel_check_accepts_a_head_that_follows);
+  RUN_TEST(test_travel_check_recovers_after_a_brief_hold);
+  RUN_TEST(test_fault_timer_needs_an_unbroken_fault);
   return UNITY_END();
 }

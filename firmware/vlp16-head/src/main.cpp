@@ -21,6 +21,10 @@
 //   e<us>  exposure       k<ms>  keepalive trigger when idle (k0 = off)
 //   p<0|1>  trigger polarity (1 = pin HIGH during exposure, MOSFET shunt wiring)
 //   f  fire once          z  zero angle here    h<hz>  encoder rate    ?  config
+//
+// Safety: the motor is disabled when the head does not follow its command for
+// HEAD_STALL_TIMEOUT_MS ("STALL"), and it never starts after a failed FOC
+// alignment.
 
 #include <Arduino.h>
 #include <stdarg.h>
@@ -54,6 +58,9 @@
 #endif
 #ifndef HEAD_ACCEL_RPM_S
 #define HEAD_ACCEL_RPM_S 2.0
+#endif
+#ifndef HEAD_STALL_TIMEOUT_MS
+#define HEAD_STALL_TIMEOUT_MS 3000
 #endif
 #ifndef HEAD_TRIGGER_PIN
 #define HEAD_TRIGGER_PIN 9
@@ -105,7 +112,17 @@ double index_target_shaft = 0.0;  // motor shaft rad
 uint64_t index_phase_t = 0;
 bool index_fired = false;
 
-uint64_t stall_since = 0;
+double index_origin_deg = 0.0;    // platform angle where indexing started
+double index_travel_deg = 0.0;    // platform travel commanded since then
+
+// Position error that counts as "not there": the settle tolerance in closed
+// loop, a quarter electrical turn (lost sync) in open loop.
+constexpr double INDEX_STALL_TOL_DEG =
+    HEAD_OPEN_LOOP ? 90.0 / (HEAD_POLE_PAIRS * HEAD_GEAR_RATIO) : 0.15;
+
+bool foc_ok = false;
+head::TravelCheck travel;
+head::FaultTimer stall((uint64_t)HEAD_STALL_TIMEOUT_MS * 1000);
 uint64_t last_serial_rx_us = 0;
 
 // ── Output ────────────────────────────────────────────────────────────────────
@@ -191,29 +208,42 @@ void stop_motor() {
   set_controller_velocity();
   motor.target = 0;
   motor.disable();
+  stall.reset();
   status("STOPPED");
 }
 
+bool motion_refused() {
+  if (foc_ok) return false;
+  status("ERR FOC alignment failed, motor stays off (check encoder and motor wiring, reboot)");
+  return true;
+}
+
 void start_continuous(double rpm) {
+  if (motion_refused()) return;
   rpm = constrain(rpm, -HEAD_MAX_RPM, HEAD_MAX_RPM);
   if (mode != Mode::Continuous) {
     speed.force(0.0);
+    travel.reset(angle_deg);
+    stall.reset();
     set_controller_velocity();
     motor.enable();
   }
   mode = Mode::Continuous;
   speed.set_target(rpm);
-  stall_since = 0;
   status("CONTINUOUS target %.2f rpm (%.1f deg/s)", rpm, rpm * 6.0);
 }
 
 void start_index(double step_deg, uint32_t dwell_ms) {
+  if (motion_refused()) return;
   index_step_deg = step_deg;
   index_dwell_ms = dwell_ms;
   set_controller_angle();
   motor.enable();
   mode = Mode::Index;
   index_target_shaft = motor.shaft_angle;
+  index_origin_deg = angle_deg;
+  index_travel_deg = 0.0;
+  stall.reset();
   index_phase = IndexPhase::Dwell;  // start by dwelling at the current angle
   index_phase_t = clock64.extend(micros());
   index_fired = false;
@@ -247,12 +277,19 @@ void update_index(uint64_t now) {
       }
       if (ms_in_phase >= index_dwell_ms) {
         index_target_shaft += HEAD_DIRECTION * index_step_deg * GEAR * DEG_TO_RAD;
+        index_travel_deg += index_step_deg;
         index_phase = IndexPhase::Move;
         index_phase_t = now;
       }
       break;
   }
   motor.target = index_target_shaft;
+}
+
+// True while the encoder says the head is not where indexing has sent it.
+bool index_off_target() {
+  double travelled = fabs(angle_deg - index_origin_deg);
+  return fabs(travelled - index_travel_deg) > INDEX_STALL_TOL_DEG;
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────────
@@ -264,6 +301,7 @@ void print_config() {
          (unsigned long)sched.min_interval_us(), (unsigned long)keepalive_ms);
   status("CFG encoder_hz=%.1f scan_rpm=%.2f fast_rpm=%.2f skipped=%lu", 1e6 / encoder_period_us,
          HEAD_SCAN_RPM, HEAD_FAST_RPM, (unsigned long)sched.total_skipped());
+  status("CFG foc_ok=%d stall_timeout_ms=%d", foc_ok ? 1 : 0, HEAD_STALL_TIMEOUT_MS);
 }
 
 void handle(const char* line) {
@@ -310,8 +348,10 @@ void handle(const char* line) {
       break;
     case head::Cmd::Fire: fire_trigger(3); break;
     case head::Cmd::Zero:
+      index_origin_deg -= angle_deg;
       unwrap.zero();
       angle_deg = 0.0;
+      travel.reset(angle_deg);
       configure_scheduler(sched.spacing(), sched.phase());
       status("ZERO");
       break;
@@ -366,7 +406,7 @@ void setup() {
   // Open loop: the sensor only measures; it is not linked to the motor.
   motor.controller = MotionControlType::velocity_openloop;
   motor.init();
-  motor.initFOC();
+  foc_ok = motor.initFOC() == 1;
 #else
   motor.linkSensor(&sensor);
   motor.voltage_sensor_align = 4.0f;
@@ -380,9 +420,10 @@ void setup() {
   motor.P_angle.P = 8.0f;
   motor.init();
   status("FOC alignment (head will twitch)");
-  motor.initFOC();
+  foc_ok = motor.initFOC() == 1;
 #endif
   motor.disable();
+  if (!foc_ok) status("ERR FOC alignment failed, motion commands are refused");
 
 #if HEAD_OPEN_LOOP
   sensor.update();
@@ -417,21 +458,20 @@ void loop() {
   static uint64_t last_ctrl = now;
   double ctrl_dt = (double)(now - last_ctrl) * 1e-6;
   last_ctrl = now;
+  bool off_command = false;
   if (mode == Mode::Continuous) {
     double rpm = speed.step(ctrl_dt);
     motor.target = (float)(HEAD_DIRECTION * rpm * GEAR * RPM_TO_RADS);
-    double target = speed.value();
-    if (fabs(target) > 0.5 && fabs(measured_rpm()) < 0.3 * fabs(target)) {
-      if (!stall_since) stall_since = now;
-      else if (now - stall_since > 3000000) {
-        stop_motor();
-        status("STALL head not turning, motor disabled");
-      }
-    } else {
-      stall_since = 0;
-    }
+    off_command = travel.lagging(rpm * 6.0 * ctrl_dt, angle_deg);
   } else if (mode == Mode::Index) {
     update_index(now);
+    off_command = index_off_target();
+  }
+  if (mode != Mode::Stopped) {
+    if (stall.update(off_command, now)) {
+      stop_motor();
+      status("STALL head not following its command, motor disabled");
+    }
   }
   motor.move();
 
