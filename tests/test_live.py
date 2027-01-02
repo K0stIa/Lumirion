@@ -106,3 +106,49 @@ def test_live_resets_when_time_jumps_back(stream):
             live.add_cloud(arr, stamp, stamp)
         live.process(now=enc_t[399])
     assert live.stats.clouds_out == 10
+
+
+def _feed(live, clouds, enc_t, angle_of):
+    """Feeds `clouds` with an encoder track whose angle is angle_of(t)."""
+    sweeps = []
+    for t in enc_t:
+        live.add_encoder(t, angle_of(t))
+    for arr, stamp in clouds:
+        live.add_cloud(arr, stamp, stamp + 0.003)
+        sweeps += live.process(now=stamp + 0.003)[1]
+    return sweeps
+
+
+def test_live_memory_is_bounded_while_the_head_stands_still(stream):
+    """A parked head never completes a sweep; the open sweep must not grow forever."""
+    head, clouds, enc_t, _ = stream
+    cap = 200_000
+    live = LiveDeskewer(head, min_range=0.5, stamp_mode='relative', max_sweep_points=cap)
+    per_cloud = max(len(arr) for arr, _ in clouds)
+    sweeps = _feed(live, clouds, enc_t, lambda t: 0.3)
+    assert live.stats.clouds_out == len(clouds)
+    assert sum(len(arr) for arr, _ in clouds) > 3 * cap
+    assert live.open_sweep_points <= cap + per_cloud
+    assert sweeps == []
+    assert live.stats.idle_points_dropped > cap
+
+
+def test_live_slow_scan_is_cut_into_sweeps_without_losing_points(stream):
+    """A sweep that outgrows the cap while the head turns is published early."""
+    head, clouds, enc_t, _ = stream
+    cap = 200_000
+    live = LiveDeskewer(head, min_range=0.5, stamp_mode='relative', max_sweep_points=cap)
+    sweeps = _feed(live, clouds, enc_t, lambda t: np.deg2rad(5.0) * (t - T0))
+    assert len(sweeps) >= 3
+    assert live.stats.sweeps_cut_short == len(sweeps)
+    assert live.stats.idle_points_dropped == 0
+    kept = sum(len(s.xyz) for s in sweeps) + live.open_sweep_points
+    reference = LiveDeskewer(head, min_range=0.5, stamp_mode='relative', sweep_deg=0.0)
+    for t in enc_t:
+        reference.add_encoder(t, np.deg2rad(5.0) * (t - T0))
+    for arr, stamp in clouds:
+        reference.add_cloud(arr, stamp, stamp + 0.003)
+    total = sum(len(c.xyz) for c in reference.process(now=enc_t[-1])[0])
+    assert kept == total
+    for a, b in zip(sweeps[:-1], sweeps[1:]):
+        assert a.end_time <= b.start_time
