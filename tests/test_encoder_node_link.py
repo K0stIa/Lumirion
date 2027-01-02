@@ -93,6 +93,15 @@ def test_heartbeats_flow_while_the_node_runs(node, wire):
     assert lines(got).count('w') >= 4
 
 
+def test_heartbeats_stop_when_the_executor_hangs(node, wire):
+    assert lines(collect(node, wire, 2.0)).count('w') >= 2
+    time.sleep(2.5)  # nothing spins the node: its callbacks are dead
+    wire.read()
+    time.sleep(2.0)
+    assert lines(wire.read()).count('w') == 0
+    assert lines(collect(node, wire, 2.0)).count('w') >= 2  # and they resume with it
+
+
 def test_shutdown_sends_stop(node, wire):
     assert b'w\n' in collect(node, wire, 2.0, until=b'w\n')
     node.destroy_node()
