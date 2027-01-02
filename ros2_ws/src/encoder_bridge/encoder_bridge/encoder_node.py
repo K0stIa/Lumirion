@@ -35,6 +35,10 @@ from encoder_bridge.teensy_protocol import (
     valid_command)
 
 
+# Heartbeats stop once no executor callback has run for this long.
+EXECUTOR_SILENCE_S = 1.5
+
+
 class EncoderNode(Node):
     def __init__(self):
         super().__init__('encoder_node')
@@ -58,6 +62,9 @@ class EncoderNode(Node):
         self.max_reconnect_attempts = self.get_parameter('max_reconnect_attempts').value
         self.heartbeat_period = float(self.get_parameter('heartbeat_period').value)
         self._next_heartbeat = 0.0
+        # Heartbeats vouch for the whole node, so the serial thread sends them
+        # only while the executor's callbacks keep running.
+        self._executor_alive = time.monotonic()
         self._stop_pending = False  # a stop arrived while the serial link was down
 
         # Create publisher for angle (simple Float64 for now)
@@ -393,6 +400,7 @@ class EncoderNode(Node):
 
     def _publish_latest(self):
         """Timer callback (ROS executor): publish latest message from serial thread."""
+        self._executor_alive = time.monotonic()
         with self._lock:
             msg = self._latest_msg
             self._latest_msg = None
@@ -536,6 +544,8 @@ class EncoderNode(Node):
             self._stop_pending = False
             self.get_logger().warn('Delivered the stop that was requested while disconnected')
         now = time.monotonic()
+        if now - self._executor_alive > EXECUTOR_SILENCE_S:
+            return  # executor hung: let the head's link watchdog stop it
         if self.heartbeat_period > 0 and now >= self._next_heartbeat:
             self._write_command(HEARTBEAT_COMMAND)
             self._next_heartbeat = now + self.heartbeat_period
