@@ -29,9 +29,21 @@ The belt variant follows the motor arrangement in
 [tthom289/vlp16-spin-controller](https://github.com/tthom289/vlp16-spin-controller) (MIT).
 Because the encoder is on the motor shaft, the reported angle is the motor angle
 divided by 5. After power-up, park the head on a mechanical mark and send `z`
-so angle 0 is that mark. A missed step in open loop is not corrected; if the
-head stalls, the firmware disables the motor after 3 s below 30 % of the target
-speed and prints `# STALL`.
+so angle 0 is that mark. A missed step in open loop is not corrected.
+
+## Safety stops
+
+The firmware cuts motor power by itself in three cases. After any of them the
+head stays stopped until the next motion command.
+
+| Case | What you see |
+|---|---|
+| The head does not follow its command for 3 s (`HEAD_STALL_TIMEOUT_MS`). In continuous mode that is less than 30 % of the commanded travel, at any speed. In index mode it is a position error above the settle tolerance (closed loop) or a quarter electrical turn (open loop). | `# STALL head not following its command, motor disabled` |
+| No command line arrives for 3 s while the head is moving (`HEAD_LINK_TIMEOUT_MS`). `encoder_node` sends the heartbeat `w` twice a second, so this fires when the Pi hangs, loses power or USB is unplugged. | `# LINK no command for 3000 ms, motor disabled (w0 turns this off)` |
+| FOC alignment failed at power-up. Motion commands are refused until a reboot. | `# ERR FOC alignment failed, motor stays off ...` |
+
+When you drive the head by hand from a serial monitor, send `w0` first.
+Otherwise the link watchdog stops the head 3 s after your last command.
 
 `HEAD_DIRECTION` (default `1`) flips the sign of angle and speed. Set it to `-1`
 if a positive rpm turns the head clockwise when seen from above. The host can
@@ -47,13 +59,13 @@ cd firmware/vlp16-head
 pio run                          # both Teensy environments
 pio run -e teensy40 -t upload    # direct-drive 4015
 pio run -e teensy40_belt5 -t upload
-pio test -e native               # host tests of lib/head_logic (needs gcc)
+pio test -e native               # host tests (needs gcc): lib/head_logic and src/main.cpp on a simulated rig
 ```
 
 On first power-up the closed-loop build runs SimpleFOC alignment, so the motor
 twitches, then waits stopped for a command.
 
-Host-side testing without a Teensy: `python3 tools/fake_teensy.py --link /tmp/ttyTeensy --autostart 't30;r'`.
+Host-side testing without a Teensy: `python3 tools/fake_teensy.py --link /tmp/ttyTeensy --autostart 'w0;t30;r'` (`w0` keeps the simulated head turning before a host connects).
 
 ## Commands
 
@@ -73,6 +85,8 @@ accepted after 300 ms of silence, so the old dashboard commands still work.
 | `k<ms>` | Keepalive trigger while idle, so libcamera does not time out. `k0` off. `k500` is a practical value during bring-up. |
 | `p<0\|1>` | Trigger polarity. `1` (default): pin 9 is HIGH during the exposure, for the MOSFET shunt wiring. `0`: pin is LOW during the exposure. |
 | `f` | Fire one exposure now. |
+| `w` | Heartbeat. Does nothing except tell the link watchdog the host is alive. |
+| `w<ms>` | Link watchdog timeout in milliseconds (default 3000). `w0` turns the watchdog off. |
 | `z` | Zero the head angle here. |
 | `h<hz>` | Encoder report rate (default 200). |
 | `?` | Print the current trigger configuration. |
