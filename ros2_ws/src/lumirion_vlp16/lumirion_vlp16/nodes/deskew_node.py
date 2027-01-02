@@ -100,7 +100,9 @@ class DeskewNode(Node):
             voxel_m=float(voxel if voxel >= 0 else sweep.get('voxel_m', 0.0)),
             stamp_mode=g('stamp_mode').value,
         )
-        max_points = int(g('max_sweep_points').value) or int(sweep.get('max_points', 0))
+        max_points = int(g('max_sweep_points').value)
+        if max_points <= 0:
+            max_points = int(sweep.get('max_points', 0))
         if max_points > 0:
             self.live.max_sweep_points = max_points
         self.base_frame = g('base_frame').value

@@ -157,11 +157,13 @@ def test_live_slow_scan_is_cut_into_sweeps_without_losing_points(stream):
 def test_live_first_sweep_after_parking_is_a_full_turn(stream):
     """Points taken while parked must not use up the room of the sweep that follows."""
     head, clouds, enc_t, _ = stream
-    t_go = 0.5 * (enc_t[0] + enc_t[-1])
+    t0, t1 = clouds[0][1], clouds[-1][1]
+    t_go = 0.5 * (t0 + t1)
     total = sum(len(arr) for arr, _ in clouds)
     cap = int(0.6 * total)  # the turn alone fits, the turn plus the parked half does not
-    rate = 2.0 * np.pi / (0.45 * (enc_t[-1] - enc_t[0]))
-    live = LiveDeskewer(head, min_range=0.5, stamp_mode='relative', max_sweep_points=cap)
+    rate = 2.0 * np.pi / (0.4 * (t1 - t0))
+    live = LiveDeskewer(head, min_range=0.5, stamp_mode='relative', max_sweep_points=cap,
+                        idle_keep_s=0.05 * (t1 - t0))
     sweeps = _feed(live, clouds, enc_t, lambda t: 0.3 + rate * max(0.0, t - t_go))
     assert len(sweeps) == 1
     assert live.stats.sweeps_cut_short == 0

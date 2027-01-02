@@ -52,8 +52,9 @@ class LiveStats:
     idle_points_dropped: int = 0
 
 
-# A full sweep that turned less than this is a parked head, not a slow scan.
-IDLE_TURN_RAD = np.deg2rad(1.0)
+# An open sweep that has turned less than this (a few encoder counts) may
+# belong to a parked head.
+IDLE_TURN_RAD = np.deg2rad(0.25)
 
 
 @dataclass
@@ -68,6 +69,10 @@ class LiveDeskewer:
     buffer_s: float = 30.0
     max_wait_s: float = 1.0
     max_sweep_points: int = 10_000_000   # about 0.5 GB of open sweep
+    # A sweep that has not started turning keeps only this much of its past, so
+    # the turn that follows has the whole cap. Scans slower than IDLE_TURN_RAD
+    # per idle_keep_s (0.04 rpm) lose the start of each sweep.
+    idle_keep_s: float = 1.0
     stats: LiveStats = field(default_factory=LiveStats)
 
     def __post_init__(self):
@@ -183,21 +188,26 @@ class LiveDeskewer:
         self._acc.append(_take(c, order))
         if len(theta):
             self._last_theta = float(theta[-1])
-        if self.open_sweep_points > self.max_sweep_points:
-            done.extend(self._release_full_sweep())
+        if abs(self._last_theta - self._sweep_start) < IDLE_TURN_RAD:
+            self._drop_idle_points()
+        elif self.open_sweep_points > self.max_sweep_points:
+            done.append(self._close(self._last_theta))
+            self.stats.sweeps_cut_short += 1
+            self._sweep_start = None
         return done
 
-    def _release_full_sweep(self) -> list[Sweep]:
+    def _drop_idle_points(self) -> None:
+        newest = self._acc[-1].time.max() if len(self._acc[-1].time) else None
         points = self.open_sweep_points
-        if abs(self._last_theta - self._sweep_start) < IDLE_TURN_RAD:
-            self._acc = []
-            self.stats.idle_points_dropped += points
-            released = []
-        else:
-            released = [self._close(self._last_theta)]
-            self.stats.sweeps_cut_short += 1
-        self._sweep_start = None
-        return released
+        while len(self._acc) > 1:
+            part = self._acc[0]
+            stale = newest is not None and (not len(part.time)
+                                            or newest - part.time.max() > self.idle_keep_s)
+            if not stale and points <= self.max_sweep_points:
+                break
+            self._acc.pop(0)
+            points -= len(part.xyz)
+            self.stats.idle_points_dropped += len(part.xyz)
 
     def _close(self, end_angle: float) -> Sweep:
         parts = [p for p in self._acc if len(p.xyz)]
