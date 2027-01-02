@@ -7,7 +7,8 @@ import pytest
 
 from encoder_bridge.clock_sync import ClockSync
 from encoder_bridge.teensy_protocol import (
-    EncoderSample, TriggerSample, make_frame, parse_line, trigger_rate_rad_s, valid_command)
+    EncoderSample, TriggerSample, is_stop, make_frame, parse_line, trigger_rate_rad_s,
+    valid_command)
 from lumirion_vlp16 import triggers
 
 
@@ -41,10 +42,17 @@ def _cs(payload):
 
 def test_valid_commands():
     for ok in ['x', 'r', 'm', 's', '+', '-', 'v2.5', 'v-3', 't30', 't30,15', 't 22.5, -7.5',
-               'i10', 'i10,1500', 'e2000', 'k500', 'p1', 'f', 'z', 'h200', '?']:
+               'i10', 'i10,1500', 'e2000', 'k500', 'p1', 'f', 'z', 'h200', '?', 'w', 'w0', 'w3000']:
         assert valid_command(ok), ok
     for bad in ['', 'q', 'x1', 'v', 't', 'i-10', 'rm -rf', 'v2.5;x']:
         assert not valid_command(bad), bad
+
+
+def test_stop_commands_are_recognised():
+    for stop in ['x', ' x ', 'v0', 'v 0', 'v0.0', 'v-0']:
+        assert is_stop(stop), stop
+    for go in ['r', 'v2', 'v0.5', 'i10', 'w', 't0']:
+        assert not is_stop(go), go
 
 
 def test_clock_sync_drift_and_latency():

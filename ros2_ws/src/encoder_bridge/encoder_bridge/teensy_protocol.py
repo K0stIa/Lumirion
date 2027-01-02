@@ -116,10 +116,20 @@ def trigger_rate_rad_s(trig: TriggerSample) -> float:
 
 
 _COMMAND_RE = re.compile(
-    r'^(?:[xrms+\-fz?]'
-    r'|[vekph]\s*-?\d+(?:\.\d+)?'
+    r'^(?:[xrms+\-fz?w]'
+    r'|[vekphw]\s*-?\d+(?:\.\d+)?'
     r'|[it]\s*\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?)?)$'
 )
+
+
+STOP_COMMAND = 'x'
+HEARTBEAT_COMMAND = 'w'   # no-op that feeds the head firmware's link watchdog
+
+
+def is_stop(cmd: str) -> bool:
+    """True for commands that leave the head stopped ('x', 'v0')."""
+    cmd = cmd.strip()
+    return cmd == STOP_COMMAND or bool(re.match(r'^v\s*-?0+(?:\.0+)?$', cmd))
 
 
 def valid_command(cmd: str) -> bool:

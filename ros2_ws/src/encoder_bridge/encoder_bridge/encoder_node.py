@@ -31,7 +31,8 @@ from collections import deque
 
 from encoder_bridge.clock_sync import ClockSync
 from encoder_bridge.teensy_protocol import (
-    TriggerSample, parse_line, trigger_rate_rad_s, valid_command)
+    HEARTBEAT_COMMAND, STOP_COMMAND, TriggerSample, is_stop, parse_line, trigger_rate_rad_s,
+    valid_command)
 
 
 class EncoderNode(Node):
@@ -45,6 +46,9 @@ class EncoderNode(Node):
         self.declare_parameter('max_rpm', 80.0)  # Reject encoder jumps beyond this
         self.declare_parameter('reconnect_delay', 5.0)  # Seconds before reconnect attempt
         self.declare_parameter('max_reconnect_attempts', 0)  # 0 = unlimited
+        # The vlp16-head firmware disables the motor after 3 s without a command line.
+        # Heartbeats keep it running while this node is alive; 0 turns them off.
+        self.declare_parameter('heartbeat_period', 0.5)
 
         # Get parameters
         self.port = self.get_parameter('serial_port').value
@@ -52,6 +56,9 @@ class EncoderNode(Node):
         self.max_rpm = float(self.get_parameter('max_rpm').value)
         self.reconnect_delay = self.get_parameter('reconnect_delay').value
         self.max_reconnect_attempts = self.get_parameter('max_reconnect_attempts').value
+        self.heartbeat_period = float(self.get_parameter('heartbeat_period').value)
+        self._next_heartbeat = 0.0
+        self._stop_pending = False  # a stop arrived while the serial link was down
 
         # Create publisher for angle (simple Float64 for now)
         self.angle_pub = self.create_publisher(Float64, '/rotating_platform/angle', 10)
@@ -244,7 +251,8 @@ class EncoderNode(Node):
                     time.sleep(0.1)
                 continue
 
-            # ── Connected: read serial data ──────────────────────────────────
+            # ── Connected: keep the head's link watchdog fed, read serial data ─
+            self._service_link()
             try:
                 # Use os.read() directly with O_NONBLOCK — this is the only syscall
                 # path that avoids the Pi 5 PL011 AXI poll/FIONREAD bug entirely.
@@ -510,6 +518,28 @@ class EncoderNode(Node):
             self.get_logger().error('Serial reader thread died, restarting it')
             self._start_serial_thread()
 
+    def _write_command(self, cmd: str) -> bool:
+        port = self.serial_port
+        if port is None:
+            return False
+        try:
+            with self._write_lock:
+                port.write(f'{cmd}\n'.encode())
+            return True
+        except Exception as e:
+            self.get_logger().error(f'Failed to write {cmd!r} to the Teensy: {e}')
+            return False
+
+    def _service_link(self):
+        """Serial thread: deliver a stop that was queued while disconnected, then heartbeat."""
+        if self._stop_pending and self._write_command(STOP_COMMAND):
+            self._stop_pending = False
+            self.get_logger().warn('Delivered the stop that was requested while disconnected')
+        now = time.monotonic()
+        if self.heartbeat_period > 0 and now >= self._next_heartbeat:
+            self._write_command(HEARTBEAT_COMMAND)
+            self._next_heartbeat = now + self.heartbeat_period
+
     def _motor_cmd_callback(self, msg: String):
         """Write a motor/trigger command (e.g. 'r', 'v2.5', 't30') to the Teensy."""
         cmd = msg.data.strip()
@@ -517,14 +547,15 @@ class EncoderNode(Node):
             self.get_logger().warn(f'Unknown motor command: {cmd!r}')
             return
         if not self.serial_connected or self.serial_port is None:
-            self.get_logger().warn('Motor command ignored: serial not connected')
+            if is_stop(cmd):
+                self._stop_pending = True
+                self.get_logger().warn('Serial not connected: stop will be sent on reconnect')
+            else:
+                self.get_logger().warn('Motor command ignored: serial not connected')
             return
-        try:
-            with self._write_lock:
-                self.serial_port.write(f'{cmd}\n'.encode())
+        self._stop_pending = False
+        if self._write_command(cmd):
             self.get_logger().info(f'Motor command sent: {cmd!r}')
-        except Exception as e:
-            self.get_logger().error(f'Failed to write motor command: {e}')
 
     def normalize_angle(self, angle_deg):
         """Normalize angle to 0-360 range"""
@@ -568,9 +599,14 @@ class EncoderNode(Node):
         self.last_stats_time = now
 
     def destroy_node(self):
-        """Clean up serial port on shutdown"""
+        """Stop the head and clean up the serial port on shutdown"""
         self._shutdown = True
         if self.serial_port is not None and self.serial_port.is_open:
+            if self._write_command(STOP_COMMAND):
+                try:
+                    self.serial_port.flush()
+                except Exception:
+                    pass
             self.serial_port.close()
             self.get_logger().info('Closed serial port')
         super().destroy_node()

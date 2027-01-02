@@ -8,8 +8,9 @@
     ros2 topic pub --once /motor_cmd std_msgs/String "{data: 'r'}"
 
 Speaks the firmware protocol ($E encoder frames at 200 Hz, $T trigger records,
-'#' status lines) and accepts the same commands (x r m s + - v i t e k z h ?).
-Index mode is simulated as instant moves.
+'#' status lines) and accepts the same commands (x r m s + - v i t e k z h w ?).
+Index mode is simulated as instant moves. Like the firmware, it stops the head
+after 3 s without a command line (heartbeat 'w', 'w0' turns that off).
 """
 
 import argparse
@@ -41,6 +42,8 @@ class FakeHead:
         self.period = 0.005
         self.seq = 0
         self.last_cell = None
+        self.link_timeout_ms = 3000
+        self.last_heard = time.monotonic()
         self.last_fire = -1e9
         self.index = None         # (step, dwell, next_time)
 
@@ -48,6 +51,7 @@ class FakeHead:
         line = line.strip()
         if not line:
             return
+        self.last_heard = time.monotonic()
         op, rest = line[0], line[1:]
         nums = [float(v) for v in rest.replace(' ', '').split(',') if v] if rest else []
         if op == 'x':
@@ -79,6 +83,11 @@ class FakeHead:
             self.last_cell = None
         elif op == 'h' and nums:
             self.period = 1.0 / nums[0]
+        elif op == 'w':
+            if nums:
+                self.link_timeout_ms = int(nums[0])
+                out(f'# LINK timeout {self.link_timeout_ms} ms')
+            return
         elif op == '?':
             out(f'# CFG spacing={self.spacing} exposure_us={self.exposure_us} (simulator)')
         else:
@@ -96,6 +105,13 @@ class FakeHead:
 
     def step(self, dt, t_us, out):
         t = t_us * 1e-6
+        moving = self.index is not None or self.target != 0.0
+        if moving and self.link_timeout_ms and \
+                time.monotonic() - self.last_heard > self.link_timeout_ms * 1e-3:
+            self.target = self.rpm = 0.0
+            self.index = None
+            out(f'# LINK no command for {self.link_timeout_ms} ms, motor disabled '
+                '(w0 turns this off)')
         if self.index is not None:
             step, dwell, nxt = self.index
             if t >= nxt:
