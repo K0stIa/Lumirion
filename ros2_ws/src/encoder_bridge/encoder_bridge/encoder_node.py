@@ -197,7 +197,10 @@ class EncoderNode(Node):
                 except Exception:
                     pass
 
-            self.serial_port = serial.Serial(self.port, self.baud, timeout=0, exclusive=False)
+            # write_timeout: a device that stops draining must not block the
+            # heartbeat or the stop on shutdown forever.
+            self.serial_port = serial.Serial(self.port, self.baud, timeout=0,
+                                             write_timeout=1.0, exclusive=False)
             # Flush any stale data in kernel/hardware buffers
             self.serial_port.reset_input_buffer()
             self.serial_port.reset_output_buffer()
