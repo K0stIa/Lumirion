@@ -35,6 +35,21 @@ per the instructions here, it is not vendored into this repo.
   and comment out the `wheeltec_n100_imu` `Node(...)` block in
   `ros2_ws/src/hmi_bridge/launch/slam_sensors.launch.py` unless you need it.
 
+## VLP-16 variant (apt, not vendored)
+
+The Pandar driver above is not used on this path. Install:
+
+- `ros-jazzy-velodyne`, `ros-jazzy-velodyne-driver`, `ros-jazzy-velodyne-pointcloud`
+- `ros-jazzy-camera-ros` (IMX296 on the Pi 5 CSI port, libcamera)
+- `ros-jazzy-v4l2-camera` (analog thermal core through a USB grabber)
+- `ros-jazzy-rosbag2-storage-mcap`
+- `i2c-tools` (IMX296 trigger-mode registers)
+- optional: `ros-jazzy-image-transport-plugins`, to record the thermal stream compressed
+
+Python packages for the offline tools are in `requirements.txt`.
+Firmware: [`firmware/vlp16-head/`](../firmware/vlp16-head/README.md).
+Bring-up: the VLP-16 section of the top-level README.
+
 ## Motor/encoder firmware (in this repo)
 
 - Teensy 4.0 firmware — [`firmware/teensy-foc/`](../firmware/teensy-foc/README.md).

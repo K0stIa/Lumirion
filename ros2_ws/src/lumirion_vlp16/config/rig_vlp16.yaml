@@ -1,0 +1,82 @@
+# Lumirion VLP-16 rig description, used by deskew_node, tools/vlp16_bag_to_ply.py
+# and the calibration tools.
+#
+# Frames:  base (tripod, fixed)  ->  head (turns about base +Z by the encoder angle)
+#          head -> velodyne (rigid)   head -> camera_mono / camera_thermal (rigid)
+# Poses: xyz in metres; rpy_deg in ROS order (roll about X, pitch about Y, yaw about Z),
+# or quat_xyzw, or a 7-vector [x y z qx qy qz qw] as written by
+# koide3/direct_visual_lidar_calibration (T_lidar_camera).
+#
+# Values marked PLACEHOLDER are nominal guesses for the printed head; replace them
+# with your calibration results (docs/CALIBRATION_VLP16.md).
+
+head:
+  # Set true if the encoder counts clockwise seen from above (merged cloud looks
+  # mirrored, or straight walls bend into a spiral).
+  invert_rotation: false
+  angle_offset_deg: 0.0
+
+lidar:
+  frame_id: velodyne
+  # VLP-16 lying on its side: spin axis (its Z) horizontal, its +X pointing up the
+  # head's rotation axis, so the 360 deg scan plane is vertical and a 180 deg head
+  # turn covers the whole dome. This is the orientation of the original
+  # vlp16-spin-controller rig (rotation about the lidar X axis).
+  # xyz = optical centre relative to the rotation axis (PLACEHOLDER: measure it).
+  T_head_lidar: {xyz: [0.0, 0.0, 0.0], rpy_deg: [0.0, -90.0, 0.0]}
+  # Added to point times before the encoder lookup. Tune if a small, consistent
+  # smear remains (typ. +-2 ms).
+  time_offset_s: 0.0
+  min_range: 0.6       # VLP-16 sees its own head inside this
+  max_range: 100.0
+
+sweep:
+  # Head turn that closes one merged cloud. 180 already covers the dome with the
+  # lidar on its side; 360 gives each surface two passes (denser, more robust).
+  sweep_deg: 360.0
+  voxel_m: 0.0         # 0 = keep every point
+  # Live node only: most points held in the open sweep (about 50 bytes each).
+  # A fuller sweep is published early. A parked head keeps only its last second.
+  max_points: 10000000
+
+cameras:
+  mono:
+    enabled: true
+    kind: mono           # InnoMaker CAM-IMX296Mono-GS; set "rgb" for CAM-IMX296Color-GS
+    topic: /camera_mono/image_raw
+    intrinsics: camera_mono_imx296.yaml
+    # PLACEHOLDER mount: above the lidar, looking along head +Y (the scan plane),
+    # tilted up 15 deg, portrait (long 1456 px side vertical).
+    # After calibration replace with  T_lidar_cam: [x, y, z, qx, qy, qz, qw]
+    T_head_cam: {xyz: [0.0, 0.03, 0.11], look: {azimuth_deg: 90.0, elevation_deg: 15.0, roll_deg: 90.0}}
+    triggered: true      # frames are paired with Teensy trigger records
+    trigger_topic: /rotating_platform/camera_trigger
+    match_tol_s: 0.004
+    time_offset_s: 0.0   # only used if a frame has no matching trigger
+    max_head_speed_deg_s: 1000.0
+    stride: 1
+    zbuffer: {bin_px: 8, rel_tol: 0.02, abs_tol: 0.05, dilate: 0}
+
+  thermal:
+    enabled: true
+    kind: thermal        # analog CVBS 256x192 core via USB grabber
+    topic: /thermal/image_raw
+    intrinsics: camera_thermal_cvbs.yaml
+    # Pose relative to the mono camera (from the stereo calibration), or give
+    # T_lidar_cam / T_head_cam directly.
+    reference: mono
+    T_ref_cam: {xyz: [0.035, 0.0, 0.0], rpy_deg: [0.0, 0.0, 0.0]}   # PLACEHOLDER
+    triggered: false
+    # Capture latency of CVBS -> grabber -> USB. Estimate with
+    # tools/vlp16_bag_to_ply.py --estimate-thermal-offset (typ. 40-120 ms).
+    time_offset_s: 0.0
+    palette: white_hot   # set the core to White-Hot; or ironbow / black_hot / path to a LUT .npy
+    deinterlace: field0  # none | field0 | field1
+    resize: [256, 192]   # back to the core's native resolution (intrinsics are rescaled)
+    masks: []            # [[x, y, w, h], ...] OSD areas to ignore, in captured pixels
+    drop_frozen: true    # skip repeated frames during shutter/NUC
+    calibration: null    # thermal_two_point.yaml from tools/thermal_two_point.py
+    agc_compensate: false
+    max_head_speed_deg_s: 15.0   # bolometer lag + interlace blur limit
+    stride: 1
+    zbuffer: {bin_px: 2, rel_tol: 0.03, abs_tol: 0.08, dilate: 0}

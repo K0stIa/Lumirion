@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>lumirion_vlp16</name>
+  <version>0.1.0</version>
+  <description>
+    Velodyne VLP-16 on the Lumirion rotating head: per-point deskew with the head
+    encoder, merged dome sweeps, and offline colorization from a hardware-triggered
+    IMX296 (mono or colour) and an analog thermal camera.
+  </description>
+  <maintainer email="tthom289@users.noreply.github.com">Lumirion contributors</maintainer>
+  <license>MIT</license>
+
+  <depend>rclpy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2_ros</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>encoder_bridge</exec_depend>
+  <exec_depend>velodyne_driver</exec_depend>
+  <exec_depend>velodyne_pointcloud</exec_depend>
+  <exec_depend>velodyne_msgs</exec_depend>
+  <exec_depend>camera_ros</exec_depend>
+  <exec_depend>v4l2_camera</exec_depend>
+  <exec_depend>rosbag2_storage_mcap</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

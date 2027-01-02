@@ -1,2 +1,12 @@
 Flask==3.1.3
 numpy==1.26.4
+
+# VLP-16 offline tools, calibration and tests (ROS packages come from apt).
+pyyaml
+mcap
+mcap-ros2-support
+pytest
+opencv-python
+
+# Optional: tools/view_scan.py
+# open3d
