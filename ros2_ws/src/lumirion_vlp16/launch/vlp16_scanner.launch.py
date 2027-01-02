@@ -20,6 +20,7 @@ from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -104,11 +105,16 @@ def generate_launch_description():
                      'AnalogueGain': L('mono_gain'),
                      'FrameDurationLimits': [16667, 2000000]}],
     )
+    # v4l2_camera publishes the relative topics image_raw and camera_info, so the
+    # namespace puts them on /thermal/... where the rig file and the recorder look.
+    # A list of substitutions is concatenated into one string; image_size has to
+    # be evaluated as a YAML list to become the integer pair the driver expects.
     thermal = Node(
-        package='v4l2_camera', executable='v4l2_camera_node', name='thermal', output='screen',
-        condition=IfCondition(L('thermal')),
+        package='v4l2_camera', executable='v4l2_camera_node', name='camera', namespace='thermal',
+        output='screen', condition=IfCondition(L('thermal')),
         parameters=[{'video_device': L('thermal_device'),
-                     'image_size': [L('thermal_width'), L('thermal_height')],
+                     'image_size': ParameterValue(
+                         ['[', L('thermal_width'), ', ', L('thermal_height'), ']']),
                      'pixel_format': 'YUYV', 'output_encoding': L('thermal_encoding'),
                      'camera_frame_id': 'camera_thermal_optical'}],
     )
