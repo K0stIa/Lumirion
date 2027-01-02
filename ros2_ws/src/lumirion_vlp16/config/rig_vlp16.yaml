@@ -35,6 +35,9 @@ sweep:
   # lidar on its side; 360 gives each surface two passes (denser, more robust).
   sweep_deg: 360.0
   voxel_m: 0.0         # 0 = keep every point
+  # Live node only: most points held in the open sweep (about 50 bytes each).
+  # A fuller sweep is published early; with a parked head it is discarded.
+  max_points: 10000000
 
 cameras:
   mono:

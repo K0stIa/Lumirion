@@ -78,6 +78,7 @@ class DeskewNode(Node):
         p('stamp_mode', 'auto')
         p('sweep_deg', -1.0)     # <0: from the rig file
         p('voxel_m', -1.0)
+        p('max_sweep_points', 0)  # <=0: from the rig file, else the LiveDeskewer default
         p('publish_tf', True)
         p('publish_deskewed', True)
         p('save_dir', '')
@@ -99,6 +100,9 @@ class DeskewNode(Node):
             voxel_m=float(voxel if voxel >= 0 else sweep.get('voxel_m', 0.0)),
             stamp_mode=g('stamp_mode').value,
         )
+        max_points = int(g('max_sweep_points').value) or int(sweep.get('max_points', 0))
+        if max_points > 0:
+            self.live.max_sweep_points = max_points
         self.base_frame = g('base_frame').value
         self.head_frame = g('head_frame').value
         self.lidar_frame = lidar.get('frame_id', 'velodyne')
@@ -215,7 +219,8 @@ class DeskewNode(Node):
         s = self.live.stats
         self.get_logger().info(
             f'clouds in {s.clouds_in} out {s.clouds_out} no-encoder {s.dropped_no_encoder} '
-            f'stale {s.dropped_stale} sweeps {s.sweeps}')
+            f'stale {s.dropped_stale} sweeps {s.sweeps} cut-short {s.sweeps_cut_short} '
+            f'idle-points-dropped {s.idle_points_dropped}')
 
 
 def main(args=None):

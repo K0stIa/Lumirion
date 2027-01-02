@@ -1,6 +1,10 @@
 """ROS-free core of the live deskew node: buffers encoder samples and lidar
 clouds, deskews each cloud once the encoder covers all of its points, and
-closes a merged cloud every ``sweep_deg`` of head rotation."""
+closes a merged cloud every ``sweep_deg`` of head rotation.
+
+The open sweep holds at most ``max_sweep_points`` points. When it fills up
+before the head has turned ``sweep_deg`` it is published early, or discarded
+if the head has not moved, so memory stays bounded at any head speed."""
 
 from __future__ import annotations
 
@@ -44,6 +48,12 @@ class LiveStats:
     dropped_no_encoder: int = 0
     dropped_stale: int = 0
     sweeps: int = 0
+    sweeps_cut_short: int = 0
+    idle_points_dropped: int = 0
+
+
+# A full sweep that turned less than this is a parked head, not a slow scan.
+IDLE_TURN_RAD = np.deg2rad(1.0)
 
 
 @dataclass
@@ -57,6 +67,7 @@ class LiveDeskewer:
     stamp_mode: str = 'auto'
     buffer_s: float = 30.0
     max_wait_s: float = 1.0
+    max_sweep_points: int = 10_000_000   # about 0.5 GB of open sweep
     stats: LiveStats = field(default_factory=LiveStats)
 
     def __post_init__(self):
@@ -87,6 +98,11 @@ class LiveDeskewer:
     def add_cloud(self, arr: np.ndarray, stamp: float, receipt: float | None = None) -> None:
         self.stats.clouds_in += 1
         self._pending.append((arr, float(stamp), receipt))
+
+    @property
+    def open_sweep_points(self) -> int:
+        """Points buffered in the sweep that is still being collected."""
+        return sum(len(p.xyz) for p in self._acc)
 
     def latest_angle(self) -> tuple[float, float] | None:
         """(time, head angle) of the newest encoder sample."""
@@ -167,7 +183,21 @@ class LiveDeskewer:
         self._acc.append(_take(c, order))
         if len(theta):
             self._last_theta = float(theta[-1])
+        if self.open_sweep_points > self.max_sweep_points:
+            done.extend(self._release_full_sweep())
         return done
+
+    def _release_full_sweep(self) -> list[Sweep]:
+        points = self.open_sweep_points
+        if abs(self._last_theta - self._sweep_start) < IDLE_TURN_RAD:
+            self._acc = []
+            self.stats.idle_points_dropped += points
+            released = []
+        else:
+            released = [self._close(self._last_theta)]
+            self.stats.sweeps_cut_short += 1
+        self._sweep_start = None
+        return released
 
     def _close(self, end_angle: float) -> Sweep:
         parts = [p for p in self._acc if len(p.xyz)]
