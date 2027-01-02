@@ -185,14 +185,6 @@ void set_controller_angle() {
 #endif
 }
 
-double shaft_angle_now() {
-#if HEAD_OPEN_LOOP
-  return motor.shaft_angle;
-#else
-  return sensor.getAngle();
-#endif
-}
-
 void stop_motor() {
   mode = Mode::Stopped;
   speed.force(0.0);
@@ -221,7 +213,7 @@ void start_index(double step_deg, uint32_t dwell_ms) {
   set_controller_angle();
   motor.enable();
   mode = Mode::Index;
-  index_target_shaft = shaft_angle_now();
+  index_target_shaft = motor.shaft_angle;
   index_phase = IndexPhase::Dwell;  // start by dwelling at the current angle
   index_phase_t = clock64.extend(micros());
   index_fired = false;
@@ -230,7 +222,7 @@ void start_index(double step_deg, uint32_t dwell_ms) {
 
 void update_index(uint64_t now) {
   double settle_tol = (HEAD_OPEN_LOOP ? 0.5 : 0.15) * GEAR * DEG_TO_RAD;
-  double err = shaft_angle_now() - index_target_shaft;
+  double err = motor.shaft_angle - index_target_shaft;
   double ms_in_phase = (double)(now - index_phase_t) * 1e-3;
   switch (index_phase) {
     case IndexPhase::Move:
