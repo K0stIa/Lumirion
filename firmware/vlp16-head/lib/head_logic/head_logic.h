@@ -243,6 +243,25 @@ class FaultTimer {
   bool active_ = false;
 };
 
+// ── Host link watchdog ───────────────────────────────────────────────────────
+// The host proves it is alive by sending any command line. A timeout of 0
+// disables the watchdog (bench use from a serial monitor).
+class LinkWatchdog {
+ public:
+  explicit LinkWatchdog(uint32_t timeout_ms) : timeout_ms_(timeout_ms) {}
+
+  void set_timeout_ms(uint32_t ms) { timeout_ms_ = ms; }
+  uint32_t timeout_ms() const { return timeout_ms_; }
+  void heard(uint64_t t_us) { last_us_ = t_us; }
+  bool lost(uint64_t t_us) const {
+    return timeout_ms_ > 0 && t_us - last_us_ > (uint64_t)timeout_ms_ * 1000;
+  }
+
+ private:
+  uint32_t timeout_ms_;
+  uint64_t last_us_ = 0;
+};
+
 // ── Command parser ───────────────────────────────────────────────────────────
 // Line based ("v2.5\n", "t30,15\n"); a bare legacy character ("x", "m", "+")
 // is accepted with or without a newline so the old encoder_bridge keeps
@@ -262,6 +281,7 @@ enum class Cmd : uint8_t {
   Fire,        // f       one manual trigger now
   Zero,        // z       current angle becomes 0
   Rate,        // h<hz>   encoder frame rate
+  Link,        // w[<ms>] host heartbeat; with a value sets the link timeout, 0 disables
   Query,       // ?
   Invalid,
 };
@@ -321,6 +341,7 @@ inline Command parse_command(const char* line) {
     case 'f': need(0, 0, Cmd::Fire); break;
     case 'z': need(0, 0, Cmd::Zero); break;
     case 'h': need(1, 1, Cmd::Rate); break;
+    case 'w': need(0, 1, Cmd::Link); break;
     case '?': need(0, 0, Cmd::Query); break;
     default: c.cmd = Cmd::Invalid; break;
   }

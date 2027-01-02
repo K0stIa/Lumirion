@@ -21,9 +21,11 @@
 //   e<us>  exposure       k<ms>  keepalive trigger when idle (k0 = off)
 //   p<0|1>  trigger polarity (1 = pin HIGH during exposure, MOSFET shunt wiring)
 //   f  fire once          z  zero angle here    h<hz>  encoder rate    ?  config
+//   w  host heartbeat     w<ms>  link timeout (w0 = off, for a serial monitor)
 //
 // Safety: the motor is disabled when the head does not follow its command for
-// HEAD_STALL_TIMEOUT_MS ("STALL"), and it never starts after a failed FOC
+// HEAD_STALL_TIMEOUT_MS ("STALL"), when no command line arrives for the link
+// timeout while it is moving ("LINK"), and it never starts after a failed FOC
 // alignment.
 
 #include <Arduino.h>
@@ -61,6 +63,9 @@
 #endif
 #ifndef HEAD_STALL_TIMEOUT_MS
 #define HEAD_STALL_TIMEOUT_MS 3000
+#endif
+#ifndef HEAD_LINK_TIMEOUT_MS
+#define HEAD_LINK_TIMEOUT_MS 3000
 #endif
 #ifndef HEAD_TRIGGER_PIN
 #define HEAD_TRIGGER_PIN 9
@@ -123,6 +128,7 @@ constexpr double INDEX_STALL_TOL_DEG =
 bool foc_ok = false;
 head::TravelCheck travel;
 head::FaultTimer stall((uint64_t)HEAD_STALL_TIMEOUT_MS * 1000);
+head::LinkWatchdog host_link(HEAD_LINK_TIMEOUT_MS);
 uint64_t last_serial_rx_us = 0;
 
 // ── Output ────────────────────────────────────────────────────────────────────
@@ -301,7 +307,8 @@ void print_config() {
          (unsigned long)sched.min_interval_us(), (unsigned long)keepalive_ms);
   status("CFG encoder_hz=%.1f scan_rpm=%.2f fast_rpm=%.2f skipped=%lu", 1e6 / encoder_period_us,
          HEAD_SCAN_RPM, HEAD_FAST_RPM, (unsigned long)sched.total_skipped());
-  status("CFG foc_ok=%d stall_timeout_ms=%d", foc_ok ? 1 : 0, HEAD_STALL_TIMEOUT_MS);
+  status("CFG foc_ok=%d stall_timeout_ms=%d link_timeout_ms=%lu", foc_ok ? 1 : 0,
+         HEAD_STALL_TIMEOUT_MS, (unsigned long)host_link.timeout_ms());
 }
 
 void handle(const char* line) {
@@ -359,6 +366,14 @@ void handle(const char* line) {
       if (c.a < 1 || c.a > 1000) status("ERR rate must be 1..1000 Hz");
       else encoder_period_us = (uint32_t)(1e6 / c.a);
       break;
+    case head::Cmd::Link:
+      if (c.nargs == 0) break;
+      if (c.a < 0.0) status("ERR link timeout must be >= 0 ms");
+      else {
+        host_link.set_timeout_ms((uint32_t)c.a);
+        status("LINK timeout %lu ms", (unsigned long)host_link.timeout_ms());
+      }
+      break;
     case head::Cmd::Query: print_config(); break;
     case head::Cmd::Invalid: status("ERR bad command '%s'", line); break;
   }
@@ -368,9 +383,13 @@ void poll_serial(uint64_t now) {
   while (Serial.available()) {
     char ch = (char)Serial.read();
     last_serial_rx_us = now;
-    if (reader.feed(ch)) handle(reader.line());
+    if (reader.feed(ch)) {
+      host_link.heard(now);
+      handle(reader.line());
+    }
   }
   if (reader.idle_partial() && now - last_serial_rx_us > 300000 && reader.flush_legacy()) {
+    host_link.heard(now);
     handle(reader.line());
   }
 }
@@ -471,6 +490,10 @@ void loop() {
     if (stall.update(off_command, now)) {
       stop_motor();
       status("STALL head not following its command, motor disabled");
+    } else if (host_link.lost(now)) {
+      stop_motor();
+      status("LINK no command for %lu ms, motor disabled (w0 turns this off)",
+             (unsigned long)host_link.timeout_ms());
     }
   }
   motor.move();

@@ -209,6 +209,27 @@ void test_fault_timer_needs_an_unbroken_fault() {
   TEST_ASSERT_TRUE(f.update(true, 6500000));
 }
 
+void test_link_watchdog() {
+  LinkWatchdog w(3000);
+  w.heard(1000000);
+  TEST_ASSERT_FALSE(w.lost(4000000));
+  TEST_ASSERT_TRUE(w.lost(4000001));
+  w.heard(4000001);
+  TEST_ASSERT_FALSE(w.lost(5000000));
+  w.set_timeout_ms(0);
+  TEST_ASSERT_FALSE(w.lost(999000000));
+}
+
+void test_parse_link_command() {
+  TEST_ASSERT_TRUE(parse_command("w").cmd == Cmd::Link);
+  TEST_ASSERT_EQUAL(0, parse_command("w").nargs);
+  Command c = parse_command("w0");
+  TEST_ASSERT_TRUE(c.cmd == Cmd::Link);
+  TEST_ASSERT_EQUAL(1, c.nargs);
+  TEST_ASSERT_EQUAL_DOUBLE(0.0, c.a);
+  TEST_ASSERT_TRUE(parse_command("w1,2").cmd == Cmd::Invalid);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_fires_every_spacing);
@@ -227,5 +248,7 @@ int main(int, char**) {
   RUN_TEST(test_travel_check_accepts_a_head_that_follows);
   RUN_TEST(test_travel_check_recovers_after_a_brief_hold);
   RUN_TEST(test_fault_timer_needs_an_unbroken_fault);
+  RUN_TEST(test_link_watchdog);
+  RUN_TEST(test_parse_link_command);
   return UNITY_END();
 }
