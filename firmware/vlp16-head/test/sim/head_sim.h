@@ -9,10 +9,12 @@
 #include <unity.h>
 
 #include "../../src/main.cpp"
+#include "simplefoc_sources.h"
 
 namespace simtest {
 
-constexpr double DT = 250e-6;
+constexpr uint64_t LOOP_US = 250;
+constexpr double DT = LOOP_US * 1e-6;
 
 struct Outcome {
   bool powered = false;       // driver enabled at the end
@@ -23,6 +25,18 @@ struct Outcome {
 };
 
 inline double head_deg() { return sim::world().rotor * RAD_TO_DEG / GEAR; }
+
+// Power-on: the rig as the build variant describes it, then the firmware's setup().
+inline void boot() {
+  sim::World& w = sim::world();
+  w.pole_pairs = HEAD_POLE_PAIRS;
+#if HEAD_OPEN_LOOP
+  w.inertia = 6e-5;   // light enough for the open-loop field to carry it through a step
+#else
+  w.friction = 0.01;  // enough for the angle loop to come to rest between steps
+#endif
+  setup();
+}
 
 inline void send(const char* line) { sim::world().host_to_device += line; }
 
@@ -40,11 +54,16 @@ struct Run {
         next_beat += heartbeat_s;
       }
       loop();
-      sim::world().advance(DT);
+      sim::world().advance_us(LOOP_US);
       elapsed += DT;
       double a = fabs(head_deg());
       if (a > max_excursion) max_excursion = a;
     }
+  }
+
+  // Runs until the firmware has fired `pulses` camera pulses (or `max_s` passes).
+  void spin_until_pulses(uint32_t pulses, double max_s) {
+    for (double t = 0; t < max_s && sim::world().trigger_pulses < pulses; t += 0.001) spin(0.001);
   }
 
   Outcome outcome() const {

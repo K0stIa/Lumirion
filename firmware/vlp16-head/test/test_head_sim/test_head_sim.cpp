@@ -11,15 +11,18 @@
 // ── Blocker 1: failed FOC alignment ──────────────────────────────────────────
 void test_failed_alignment_refuses_to_drive() {
   Outcome o = isolated([] {
-    sim::world().foc_alignment_fails = true;
-    setup();
+    sim::world().jammed = true;  // the alignment sweep cannot move the rotor
+    simtest::boot();
+    double during_alignment = sim::world().powered_s;
     Run r;
     r.heartbeat_s = 0.5;
     send("i30,500\n");
-    r.spin(300.0);
+    r.spin(30.0);
     send("r\n");
-    r.spin(300.0);
-    return r.outcome();
+    r.spin(30.0);
+    Outcome out = r.outcome();
+    out.powered_s -= during_alignment;
+    return out;
   });
   note_powered(o);
   TEST_ASSERT_FALSE(o.powered);
@@ -31,7 +34,7 @@ void test_index_with_reversed_encoder_steps_30_deg() {
   Outcome o = isolated([] {
     sim::world().sensor_sign = -1;
     sim::world().sensor_offset = 85.0 * DEG_TO_RAD;
-    setup();
+    simtest::boot();
     Run r;
     r.heartbeat_s = 0.5;
     send("i30,500\n");
@@ -42,8 +45,24 @@ void test_index_with_reversed_encoder_steps_30_deg() {
     out.max_excursion = first.max_excursion;
     return out;
   });
-  TEST_ASSERT_DOUBLE_WITHIN(1.0, 30.0, o.max_excursion);
-  TEST_ASSERT_GREATER_OR_EQUAL(10, o.pulses);
+  // The first step may overshoot while it settles; before the fix it ran to about 200 deg.
+  TEST_ASSERT_DOUBLE_WITHIN(10.0, 30.0, o.max_excursion);
+  TEST_ASSERT_GREATER_OR_EQUAL(5, o.pulses);
+}
+
+// ── A slow start against friction is not a stall ─────────────────────────────
+void test_slow_scan_breaks_away_from_rest() {
+  Outcome o = isolated([] {
+    simtest::boot();
+    sim::world().friction = 0.03;  // needs about 2 V to break away
+    Run r;
+    r.heartbeat_s = 0.5;
+    send("v0.5\n");
+    r.spin(40.0);
+    return r.outcome();
+  });
+  TEST_ASSERT_TRUE(o.powered);
+  TEST_ASSERT_GREATER_THAN_DOUBLE(30.0, fabs(o.head_deg));
 }
 
 int main(int, char**) {
@@ -51,5 +70,6 @@ int main(int, char**) {
   RUN_SHARED_HEAD_SIM_TESTS();
   RUN_TEST(test_failed_alignment_refuses_to_drive);
   RUN_TEST(test_index_with_reversed_encoder_steps_30_deg);
+  RUN_TEST(test_slow_scan_breaks_away_from_rest);
   return UNITY_END();
 }

@@ -1,14 +1,17 @@
-// Minimal Arduino/Teensy surface used by src/main.cpp, backed by sim::World.
+// Minimal Arduino/Teensy surface used by src/main.cpp and by the SimpleFOC
+// sources compiled into the simulation, backed by sim::World.
 #pragma once
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
 
 #include "sim_world.h"
 
+using std::abs;
 using std::max;
 using std::min;
 
@@ -19,9 +22,13 @@ using std::min;
 #define LOW 0
 #define OUTPUT 1
 #define constrain(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
+#define F(x) x
+typedef uint8_t byte;
 
-inline uint32_t micros() { return (uint32_t)sim::world().t_us; }
-inline uint32_t millis() { return (uint32_t)(sim::world().t_us / 1000); }
+inline unsigned long micros() { return (uint32_t)sim::world().t_us; }
+inline unsigned long millis() { return (uint32_t)(sim::world().t_us / 1000); }
+inline void delay(unsigned long ms) { sim::world().advance_us((uint64_t)ms * 1000); }
+inline void delayMicroseconds(unsigned us) { sim::world().advance_us(us); }
 inline void pinMode(int, int) {}
 inline void noInterrupts() {}
 inline void interrupts() {}
@@ -32,7 +39,12 @@ inline void digitalWriteFast(int, int level) {
   w.trigger_pin = high;
 }
 
-class UsbSerial {
+struct Print {
+  template <class... A> void print(A...) {}
+  template <class... A> void println(A...) {}
+};
+
+class UsbSerial : public Print {
  public:
   void begin(long) {}
   explicit operator bool() const { return true; }
