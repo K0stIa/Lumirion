@@ -23,10 +23,10 @@
 //   f  fire once          z  zero angle here    h<hz>  encoder rate    ?  config
 //   w  host heartbeat     w<ms>  link timeout (w0 = off, for a serial monitor)
 //
-// Safety: the motor is disabled when the head does not follow its command for
-// HEAD_STALL_TIMEOUT_MS ("STALL"), when no command line arrives for the link
-// timeout while it is moving ("LINK"), and it never starts after a failed FOC
-// alignment.
+// Safety: the motor is disabled when the head does not follow its command
+// ("STALL", see the stall timeouts below), when no command line arrives for
+// the link timeout while it is moving ("LINK"), and it never starts after a
+// failed FOC alignment.
 
 #include <Arduino.h>
 #include <stdarg.h>
@@ -61,8 +61,16 @@
 #ifndef HEAD_ACCEL_RPM_S
 #define HEAD_ACCEL_RPM_S 2.0
 #endif
+// A head that stops following its command is stopped after
+// HEAD_STALL_TIMEOUT_MS. The closed-loop controller raises its voltage
+// slowly, so a head that has not got going yet (breaking away from rest) or
+// is creeping the last fraction of a degree into an index position gets
+// HEAD_STALL_SLOW_TIMEOUT_MS instead.
 #ifndef HEAD_STALL_TIMEOUT_MS
 #define HEAD_STALL_TIMEOUT_MS 3000
+#endif
+#ifndef HEAD_STALL_SLOW_TIMEOUT_MS
+#define HEAD_STALL_SLOW_TIMEOUT_MS 30000
 #endif
 #ifndef HEAD_LINK_TIMEOUT_MS
 #define HEAD_LINK_TIMEOUT_MS 3000
@@ -117,17 +125,25 @@ double index_target_shaft = 0.0;  // motor shaft rad
 uint64_t index_phase_t = 0;
 bool index_fired = false;
 
-double index_origin_deg = 0.0;    // platform angle where indexing started
-double index_travel_deg = 0.0;    // platform travel commanded since then
+bool index_stepped = false;        // a step has been commanded since indexing started
+double index_step_from_deg = 0.0;  // encoder angle when the current step was commanded
 
-// Position error that counts as "not there": the settle tolerance in closed
-// loop, a quarter electrical turn (lost sync) in open loop.
-constexpr double INDEX_STALL_TOL_DEG =
-    HEAD_OPEN_LOOP ? 90.0 / (HEAD_POLE_PAIRS * HEAD_GEAR_RATIO) : 0.15;
+constexpr double ELECTRICAL_TURN_DEG = 360.0 / (HEAD_POLE_PAIRS * HEAD_GEAR_RATIO);
+constexpr double INDEX_SETTLE_TOL_DEG = HEAD_OPEN_LOOP ? 0.5 : 0.15;
+// Open loop: a rotor that lost sync is off by whole electrical turns, while a
+// loaded one lags the field by less than a quarter turn.
+constexpr double INDEX_SYNC_TOL_DEG = ELECTRICAL_TURN_DEG / 4.0;
+// Closed loop: an index step that is this far from its target has not happened.
+constexpr double INDEX_FAR_TOL_DEG = 2.0;
+// Open loop: a rotor that is dragged along by the field and snaps back repeats
+// itself every electrical turn, so its net travel over one turn is zero.
+constexpr double TRAVEL_CHUNK_DEG = HEAD_OPEN_LOOP ? ELECTRICAL_TURN_DEG : 2.0;
 
 bool foc_ok = false;
-head::TravelCheck travel;
+bool stall_latched = false;  // set by a STALL, cleared only by the stop command
+head::TravelCheck travel(TRAVEL_CHUNK_DEG);
 head::FaultTimer stall((uint64_t)HEAD_STALL_TIMEOUT_MS * 1000);
+head::FaultTimer slow_stall((uint64_t)HEAD_STALL_SLOW_TIMEOUT_MS * 1000);
 head::LinkWatchdog host_link(HEAD_LINK_TIMEOUT_MS);
 uint64_t last_serial_rx_us = 0;
 
@@ -215,13 +231,20 @@ void stop_motor() {
   motor.target = 0;
   motor.disable();
   stall.reset();
+  slow_stall.reset();
   status("STOPPED");
 }
 
 bool motion_refused() {
-  if (foc_ok) return false;
-  status("ERR FOC alignment failed, motor stays off (check encoder and motor wiring, reboot)");
-  return true;
+  if (!foc_ok) {
+    status("ERR FOC alignment failed, motor stays off (check encoder and motor wiring, reboot)");
+    return true;
+  }
+  if (stall_latched) {
+    status("ERR stalled, motor stays off until x (free the head first)");
+    return true;
+  }
+  return false;
 }
 
 void start_continuous(double rpm) {
@@ -230,7 +253,6 @@ void start_continuous(double rpm) {
   if (mode != Mode::Continuous) {
     speed.force(0.0);
     travel.reset(angle_deg);
-    stall.reset();
     set_controller_velocity();
     motor.enable();
   }
@@ -241,15 +263,16 @@ void start_continuous(double rpm) {
 
 void start_index(double step_deg, uint32_t dwell_ms) {
   if (motion_refused()) return;
+  // Repeating the running command changes nothing, so a host that keeps
+  // resending it does not keep restarting the stall timers.
+  if (mode == Mode::Index && step_deg == index_step_deg && dwell_ms == index_dwell_ms) return;
   index_step_deg = step_deg;
   index_dwell_ms = dwell_ms;
   set_controller_angle();
   motor.enable();
   mode = Mode::Index;
   index_target_shaft = motor.shaft_angle;
-  index_origin_deg = angle_deg;
-  index_travel_deg = 0.0;
-  stall.reset();
+  index_stepped = false;
   index_phase = IndexPhase::Dwell;  // start by dwelling at the current angle
   index_phase_t = clock64.extend(micros());
   index_fired = false;
@@ -257,7 +280,7 @@ void start_index(double step_deg, uint32_t dwell_ms) {
 }
 
 void update_index(uint64_t now) {
-  double settle_tol = (HEAD_OPEN_LOOP ? 0.5 : 0.15) * GEAR * DEG_TO_RAD;
+  double settle_tol = INDEX_SETTLE_TOL_DEG * GEAR * DEG_TO_RAD;
   double err = motor.shaft_angle - index_target_shaft;
   double ms_in_phase = (double)(now - index_phase_t) * 1e-3;
   switch (index_phase) {
@@ -283,7 +306,8 @@ void update_index(uint64_t now) {
       }
       if (ms_in_phase >= index_dwell_ms) {
         index_target_shaft += HEAD_DIRECTION * index_step_deg * GEAR * DEG_TO_RAD;
-        index_travel_deg += index_step_deg;
+        index_step_from_deg = angle_deg;
+        index_stepped = true;
         index_phase = IndexPhase::Move;
         index_phase_t = now;
       }
@@ -292,10 +316,16 @@ void update_index(uint64_t now) {
   motor.target = index_target_shaft;
 }
 
-// True while the encoder says the head is not where indexing has sent it.
-bool index_off_target() {
-  double travelled = fabs(angle_deg - index_origin_deg);
-  return fabs(travelled - index_travel_deg) > INDEX_STALL_TOL_DEG;
+// How far the head is from where indexing has sent it, in platform degrees.
+// Open loop: motor.shaft_angle is the commanded field there, so the encoder is
+// asked whether the last step arrived (nothing is commanded before the first).
+double index_error_deg() {
+#if HEAD_OPEN_LOOP
+  if (!index_stepped) return 0.0;
+  return fabs(fabs(angle_deg - index_step_from_deg) - index_step_deg);
+#else
+  return fabs(motor.shaft_angle - index_target_shaft) * RAD_TO_DEG / GEAR;
+#endif
 }
 
 // ── Commands ──────────────────────────────────────────────────────────────────
@@ -307,15 +337,19 @@ void print_config() {
          (unsigned long)sched.min_interval_us(), (unsigned long)keepalive_ms);
   status("CFG encoder_hz=%.1f scan_rpm=%.2f fast_rpm=%.2f skipped=%lu", 1e6 / encoder_period_us,
          HEAD_SCAN_RPM, HEAD_FAST_RPM, (unsigned long)sched.total_skipped());
-  status("CFG foc_ok=%d stall_timeout_ms=%d link_timeout_ms=%lu", foc_ok ? 1 : 0,
-         HEAD_STALL_TIMEOUT_MS, (unsigned long)host_link.timeout_ms());
+  status("CFG foc_ok=%d stall_timeout_ms=%d stall_slow_timeout_ms=%d link_timeout_ms=%lu",
+         foc_ok ? 1 : 0, HEAD_STALL_TIMEOUT_MS, HEAD_STALL_SLOW_TIMEOUT_MS,
+         (unsigned long)host_link.timeout_ms());
 }
 
 void handle(const char* line) {
   head::Command c = head::parse_command(line);
   switch (c.cmd) {
     case head::Cmd::None: break;
-    case head::Cmd::Stop: stop_motor(); break;
+    case head::Cmd::Stop:
+      stall_latched = false;
+      stop_motor();
+      break;
     case head::Cmd::Scan: start_continuous(HEAD_SCAN_RPM); break;
     case head::Cmd::Fast: start_continuous(HEAD_FAST_RPM); break;
     case head::Cmd::Nudge:
@@ -355,7 +389,7 @@ void handle(const char* line) {
       break;
     case head::Cmd::Fire: fire_trigger(3); break;
     case head::Cmd::Zero:
-      index_origin_deg -= angle_deg;
+      index_step_from_deg -= angle_deg;
       unwrap.zero();
       angle_deg = 0.0;
       travel.reset(angle_deg);
@@ -477,19 +511,30 @@ void loop() {
   static uint64_t last_ctrl = now;
   double ctrl_dt = (double)(now - last_ctrl) * 1e-6;
   last_ctrl = now;
-  bool off_command = false;
+  bool off_command = false;   // not following at all
+  bool slow_command = false;  // not there yet, may still be on its way
   if (mode == Mode::Continuous) {
     double rpm = speed.step(ctrl_dt);
     motor.target = (float)(HEAD_DIRECTION * rpm * GEAR * RPM_TO_RADS);
-    off_command = travel.lagging(rpm * 6.0 * ctrl_dt, angle_deg);
+    slow_command = travel.lagging(rpm * 6.0 * ctrl_dt, angle_deg);
+    off_command = slow_command && (HEAD_OPEN_LOOP || travel.followed());
   } else if (mode == Mode::Index) {
     update_index(now);
-    off_command = index_off_target();
+    double error_deg = index_error_deg();
+#if HEAD_OPEN_LOOP
+    off_command = slow_command = error_deg > INDEX_SYNC_TOL_DEG;
+#else
+    off_command = error_deg > INDEX_FAR_TOL_DEG;
+    slow_command = error_deg >= INDEX_SETTLE_TOL_DEG;
+#endif
   }
   if (mode != Mode::Stopped) {
-    if (stall.update(off_command, now)) {
+    bool stalled = stall.update(off_command, now);
+    stalled = slow_stall.update(slow_command, now) || stalled;
+    if (stalled) {
       stop_motor();
-      status("STALL head not following its command, motor disabled");
+      stall_latched = true;
+      status("STALL head not following its command, motor disabled until x");
     } else if (host_link.lost(now)) {
       stop_motor();
       status("LINK no command for %lu ms, motor disabled (w0 turns this off)",

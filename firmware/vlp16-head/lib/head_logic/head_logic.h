@@ -183,10 +183,11 @@ class Slew {
 };
 
 // ── Stall detection ──────────────────────────────────────────────────────────
-// Says whether the head keeps up with a commanded rotation. Commanded and
-// measured travel are compared over stretches of `chunk_deg` of commanded
-// travel, so the verdict does not depend on the speed. Direction is ignored:
-// an encoder that counts backwards is not a stall.
+// Says whether the head keeps up with a commanded rotation. Each stretch of
+// `chunk_deg` of commanded travel gets its own verdict from the net travel
+// the encoder saw over it, so the verdict does not depend on the speed and a
+// head that was held for a moment is cleared by its next good stretch.
+// Direction is ignored: an encoder that counts backwards is not a stall.
 class TravelCheck {
  public:
   explicit TravelCheck(double chunk_deg = 2.0, double min_fraction = 0.3)
@@ -196,17 +197,20 @@ class TravelCheck {
     commanded_ = 0.0;
     anchor_ = measured_deg;
     lagging_ = false;
+    followed_ = false;
   }
+
+  // True once a stretch has been followed since reset(): the head got going.
+  bool followed() const { return followed_; }
 
   // `commanded_step_deg` is the travel asked for since the previous call.
   bool lagging(double commanded_step_deg, double measured_deg) {
     commanded_ += fabs(commanded_step_deg);
     if (commanded_ < chunk_) return lagging_;
     lagging_ = fabs(measured_deg - anchor_) < min_fraction_ * commanded_;
-    if (!lagging_) {
-      commanded_ = 0.0;
-      anchor_ = measured_deg;
-    }
+    if (!lagging_) followed_ = true;
+    commanded_ = 0.0;
+    anchor_ = measured_deg;
     return lagging_;
   }
 
@@ -216,6 +220,7 @@ class TravelCheck {
   double commanded_ = 0.0;
   double anchor_ = 0.0;
   bool lagging_ = false;
+  bool followed_ = false;
 };
 
 // Trips once a fault has held for `timeout_us` without a break.

@@ -200,6 +200,22 @@ void test_travel_check_recovers_after_a_brief_hold() {
   TEST_ASSERT_FALSE(lagging);
 }
 
+void test_travel_check_knows_when_the_head_got_going() {
+  TravelCheck c;
+  c.reset(0.0);
+  TEST_ASSERT_FALSE(c.followed());
+  for (int i = 0; i < 2000; i++) c.lagging(0.003, 0.0);  // commanded, not moving
+  TEST_ASSERT_FALSE(c.followed());
+  double angle = 0.0;
+  for (int i = 0; i < 2000; i++) {
+    angle += 0.003;
+    c.lagging(0.003, angle);
+  }
+  TEST_ASSERT_TRUE(c.followed());
+  c.reset(angle);
+  TEST_ASSERT_FALSE(c.followed());
+}
+
 void test_fault_timer_needs_an_unbroken_fault() {
   FaultTimer f(3000000);
   TEST_ASSERT_FALSE(f.update(true, 0));
@@ -247,6 +263,7 @@ int main(int, char**) {
   RUN_TEST(test_travel_check_flags_a_head_that_does_not_move);
   RUN_TEST(test_travel_check_accepts_a_head_that_follows);
   RUN_TEST(test_travel_check_recovers_after_a_brief_hold);
+  RUN_TEST(test_travel_check_knows_when_the_head_got_going);
   RUN_TEST(test_fault_timer_needs_an_unbroken_fault);
   RUN_TEST(test_link_watchdog);
   RUN_TEST(test_parse_link_command);

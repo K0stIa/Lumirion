@@ -33,14 +33,34 @@ so angle 0 is that mark. A missed step in open loop is not corrected.
 
 ## Safety stops
 
-The firmware cuts motor power by itself in three cases. After any of them the
-head stays stopped until the next motion command.
+The firmware cuts motor power by itself in three cases.
 
 | Case | What you see |
 |---|---|
-| The head does not follow its command for 3 s (`HEAD_STALL_TIMEOUT_MS`). In continuous mode that is less than 30 % of the commanded travel, at any speed. In index mode it is a position error above the settle tolerance (closed loop) or a quarter electrical turn (open loop). | `# STALL head not following its command, motor disabled` |
-| No command line arrives for 3 s while the head is moving (`HEAD_LINK_TIMEOUT_MS`). `encoder_node` sends the heartbeat `w` twice a second, so this fires when the Pi hangs, loses power or USB is unplugged. | `# LINK no command for 3000 ms, motor disabled (w0 turns this off)` |
+| The head stops following its command. Motion commands are then refused until `x`, so free the head first. | `# STALL head not following its command, motor disabled until x` |
+| No command line arrives for 3 s while the head is moving (`HEAD_LINK_TIMEOUT_MS`). `encoder_node` sends the heartbeat `w` twice a second, so this fires when the Pi hangs, loses power or USB is unplugged. The next motion command starts the head again. | `# LINK no command for 3000 ms, motor disabled (w0 turns this off)` |
 | FOC alignment failed at power-up. Motion commands are refused until a reboot. | `# ERR FOC alignment failed, motor stays off ...` |
+
+How fast a stall is caught:
+
+- Continuous mode compares commanded and measured travel over stretches of
+  2 deg (direct drive) or one electrical turn, about 10 deg of head (belt). A
+  stretch with less than 30 % of its travel counts as not following, and 3 s
+  of that (`HEAD_STALL_TIMEOUT_MS`) stops the motor. At 2 rpm that is 3 to 4 s
+  after a jam; at 0.5 rpm the belt build needs up to 10 s, because one stretch
+  takes 3.4 s there.
+- Index mode stops 3 s after a step that did not happen: more than 2 deg short
+  (direct drive), or off by more than a quarter electrical turn (belt).
+- The direct-drive controller raises its voltage slowly, so it cannot tell a
+  jam from friction in two situations: a head that has not started moving yet,
+  and an index step that stops within 2 deg of its target. Both get 30 s
+  (`HEAD_STALL_SLOW_TIMEOUT_MS`).
+- Not caught: a snag soft enough to let the belt-drive head spring back by
+  more than one electrical turn. The encoder then sees travel in every stretch.
+
+These numbers come from the host simulation (`pio test -e native`), which uses
+SimpleFOC's own code and a motor model with guessed friction and inertia. They
+have not been measured on the rig.
 
 When you drive the head by hand from a serial monitor, send `w0` first.
 Otherwise the link watchdog stops the head 3 s after your last command.
@@ -59,7 +79,7 @@ cd firmware/vlp16-head
 pio run                          # both Teensy environments
 pio run -e teensy40 -t upload    # direct-drive 4015
 pio run -e teensy40_belt5 -t upload
-pio test -e native               # host tests (needs gcc): lib/head_logic and src/main.cpp on a simulated rig
+pio test -e native               # host tests (needs gcc): lib/head_logic, and src/main.cpp with SimpleFOC on a simulated motor
 ```
 
 On first power-up the closed-loop build runs SimpleFOC alignment, so the motor
